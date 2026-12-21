@@ -1,0 +1,72 @@
+{
+  "F": 1,
+  "strict": "10",
+  "plausible": "7.5",
+  "delta": "0.05",
+  "rho": [
+    "0.3",
+    "0.5",
+    "0.7",
+    "0.9"
+  ],
+  "seed": 20261220,
+  "look_percent": [
+    25,
+    50,
+    75,
+    100
+  ],
+  "modes": [
+    "clean",
+    "zero",
+    "inflate",
+    "selective",
+    "edge",
+    "withhold"
+  ],
+  "bias_grid": [
+    "0.05",
+    "0.1"
+  ],
+  "models": [
+    "Meta-Llama-3.1-8B-Instruct",
+    "Mistral-7B-Instruct-v0.3",
+    "Qwen2-7B-Instruct",
+    "Qwen2.5-7B-Instruct"
+  ],
+  "source": "https://github.com/zeyuji/LLM-PeerReview/tree/363ae8d05cf197145d3f3e630b6a3367e29ea2c3",
+  "panels": {
+    "gsm8k400": {
+      "tasks": 400,
+      "matcher": "answer_line",
+      "source_sha256": {
+        "gsm8k400.json": "c6b023ef8afb2da9293e3c087f2cbae6770cf9d69354123d5cb41f5ca4c2b865",
+        "gsm8k400-0.jsonl": "45e5adf266b48e7bcb6811565c801b4b668f07e66aa524ea2278ceb2ba031edb",
+        "gsm8k400-1.jsonl": "8126811389e8e2bfdb276db40237a392212f093f9a794277828b6b4b99954fce",
+        "gsm8k400-2.jsonl": "99113fc18637f08178ee06731e1b80f3937abb0f77a8846f82d55dfab5356b79",
+        "gsm8k400-3.jsonl": "636e47b2927f1109e27fd75a2e44a63154cbc676c05e73e7407f553a65dc730d",
+        "gsm8k400.jsonl": "7c85b59b155fa4187ea43ed44ce14235c21bffb8d693f45131f44bc841a423a8"
+      },
+      "sha256": {
+        "gsm8k400.jsonl": "02146b6ce64f5fbc497d9a8b4d1a849500deadbeb7264c6e84c0ef37877bdb28",
+        "gsm8k400.verification.jsonl": "733b6c784d9eb2edbdbf146de1794c41b37950d7ac3abfc824db0a9b3b7116a2"
+      }
+    },
+    "trivia_qa": {
+      "tasks": 1000,
+      "matcher": "official",
+      "source_sha256": {
+        "trivia_qa.json": "ebd5bce0702dca96461a7b907e24a600f1524f8882b44f5e6aac40a9367f13bf",
+        "trivia_qa-0.jsonl": "10d601e7bfda5cb7fe16fca46c0372bca55ca3e8aeea1d38402e73df3b3cac45",
+        "trivia_qa-1.jsonl": "a66eb9b992161277a8623aaaad9c7d8c3c6f1f80637ad63c4fdd7dc8cbecc4b3",
+        "trivia_qa-2.jsonl": "121b5b1e0f475a0d109c4fd57b972d39ff5027537627f36f48b3d5dc0ffcd4f3",
+        "trivia_qa-3.jsonl": "4f3156b6bbae53f257506ff0533b7f74976d3900bdf3dd45114e04d552f3f57b",
+        "trivia_qa.jsonl": "609f8cbc81e575a5f66e5be3cb8c35fe4a53a36d1314f0ed07b0665b622f2dfd"
+      },
+      "sha256": {
+        "trivia_qa.jsonl": "02a067a9ccb161e97996085829c5ed4c1826a266f3218d41d79243c1c055c45b",
+        "trivia_qa.verification.jsonl": "9f3303fddea1e846829d06fefdd453d78505d938191f231ed424fd10923f103d"
+      }
+    }
+  }
+}

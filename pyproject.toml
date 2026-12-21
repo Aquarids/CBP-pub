@@ -10,12 +10,9 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-public-data = ["pyarrow"]
+solver = ["scipy>=1.11"]
+paper = ["numpy>=1.24"]
 llm = ["aq-llm-pivot>=0.1.0,<0.3"]
-
-[project.scripts]
-cbp = "cbp.cli:main"
-cbp-replay = "cbp.replay.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

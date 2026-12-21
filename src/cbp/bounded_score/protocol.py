@@ -4,6 +4,7 @@ Authentication, frozen potential outputs, and a common honest-report deadline
 are caller trust boundaries. Scores are exact decimal strings or integers;
 floats are rejected rather than silently rounding a threshold comparison.
 """
+from copy import deepcopy
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations
@@ -11,8 +12,9 @@ from functools import lru_cache
 from types import MappingProxyType
 from collections.abc import Mapping
 
-from ..multigrade.protocol import MultigradeMarket
-from ..multigrade.ordinal import exact_count_interval
+from random import Random
+
+from .intervals import exact_count_interval
 
 CUTOFFS = {'A': Fraction(9), 'B': Fraction(7), 'C': Fraction(5)}
 
@@ -70,7 +72,6 @@ class IdentitySetBounds:
         self._keys, self._artifacts = set(), set()
         self._standard_counts = {H: {a: {c:[0,0] for c in CUTOFFS.values()} for a in self.roster} for H in self.candidates}
         self._count_cache = {}
-        self._taskwise_cache = {}
 
     def normalize(self, row):
         if not isinstance(row, ScoreRow) or row.producer not in self.roster:
@@ -141,104 +142,56 @@ class IdentitySetBounds:
         self._count_cache[key]=result
         return result
 
-    def taskwise_interval(self, row):
-        """Exact hull of local compatibility via sorted interval windows.
 
-        With v valid nonself scores, a size-(m-F) candidate honest set can
-        include the producer and every unconstrained reviewer. It therefore
-        needs only h=max(0,v-F) valid constraints. Intersections of every
-        contiguous h-score window cover exactly the feasible union: any
-        compatible h-subset can be replaced by a contiguous block between its
-        extreme scores. Only the enclosing hull is needed for threshold counts.
-        """
-        values=sorted(r for r in row.reports.values() if r is not None)
-        h=max(0,len(values)-self.F)
-        if h==0: return Fraction(0),Fraction(10)
-        windows=[]
-        for k in range(len(values)-h+1):
-            lo=_endpoints(values[k+h-1],self.eta)[0]
-            hi=_endpoints(values[k],self.eta)[1]
-            if lo<=hi: windows.append((lo,hi))
-        if not windows: return None
-        return min(lo for lo,hi in windows),max(hi for lo,hi in windows)
+class BoundedScoreMarket:
+    """Synchronous tolerance grading under one fixed honest reviewer set.
 
-    def taskwise_count_bounds(self, producer, cutoff):
-        """Strong comparator: independent exact row-compatible honest sets."""
-        cutoff = score(cutoff)
-        a=b=0
-        for i,r in enumerate(self.rows):
-            if r.producer != producer: continue
-            if i not in self._taskwise_cache:
-                self._taskwise_cache[i]=self.taskwise_interval(r)
-            interval=self._taskwise_cache[i]
-            if interval is None: return None
-            a += interval[0] >= cutoff
-            b += interval[1] >= cutoff
-        return a,b
-
-
-def numeric_points(row, F):
-    """Uncertified task descriptors; invalid/missing values are not zero."""
-    values=[]
-    for value in row.reports.values():
-        try: values.append(score(value))
-        except ValueError: pass
-    values.sort()
-    if not values: return {'mean':None,'median':None,'trimmed_mean':None}
-    n=len(values); middle=(values[(n-1)//2]+values[n//2])/2
-    trimmed=values[F:n-F] if n > 2*F else []
-    return {'mean':sum(values)/n,'median':middle,
-            'trimmed_mean':sum(trimmed)/len(trimmed) if trimmed else None}
-
-
-def median_interval(row, roster, eta):
-    """Certified comparator only for a complete valid nonself report vector."""
-    if set(row.reports) != set(roster)-{row.producer}: return Fraction(0),Fraction(10)
-    try: values=sorted(score(v) for v in row.reports.values())
-    except ValueError: return Fraction(0),Fraction(10)
-    n=len(values); z=(values[(n-1)//2]+values[n//2])/2; eta=exact(eta)
-    return max(Fraction(0),z-eta),min(Fraction(10),z+eta)
-
-
-class BoundedScoreMarket(MultigradeMarket):
-    """Complete atomic rounds, public own quotes, and registered-look inference.
-
-    Reuses the historical sampler and discrete hypergeometric inverter without
-    modifying either. CI tails, alpha, endpoints and decisions use exact rational
-    arithmetic. Point letters remain descriptive.
+    The letter is an extension of the continuous contract. A strict buyer
+    demand uses DemandMarket, which applies the requested floor directly.
     """
-    def __init__(self, *, eta='0.5', epsilon='0.1', aggregation='joint_counts', **kwargs):
-        rho=Fraction(str(kwargs.get('rho', '0.5')))
-        delta=Fraction(str(kwargs.get('delta', '0.05')))
-        if not 0<rho<=1 or not 0<delta<1: raise ValueError('Require rho in(0,1], delta in(0,1)')
-        epsilon=exact(epsilon)
-        if not 0<epsilon<Fraction(1,2): raise ValueError('Require 0<epsilon<1/2')
-        kwargs['rho'],kwargs['delta']=float(rho),float(delta)
-        super().__init__(**kwargs)
-        self.rho,self.delta,self.epsilon=rho,delta,epsilon
-        self.alpha=delta/(2*len(self.roster)*3*(1 if self.method=='fixed_ci' else len(self.looks)))
-        if self.method not in ('sequential_ci','fixed_ci'):
-            raise ValueError('Only registered-look CI methods supported')
-        if self.method == 'fixed_ci' and len(self.looks) != 1:
-            raise ValueError('Fixed CI requires one endpoint')
-        if aggregation not in ('joint_counts','joint_hulls','taskwise','median_interval'):
-            raise ValueError('Unknown certified aggregation')
-        self.aggregation = aggregation
-        self.bounds = IdentitySetBounds(self.roster,self.F,eta)
-        self.point_scores = {a:[] for a in self.roster}
-        self._hull_cache = {}
-        self._median_cache = {}
+    def __init__(self, *, candidates, task_ids, task_category, F, looks, seed=0,
+                 eta="0.5", epsilon="0.1", rho="0.5", delta="0.05", rubric="nested-abcd-v1"):
+        self.candidates = tuple(dict(item) for item in candidates)
+        if any(set(item) != {"agent_id", "quote"} for item in self.candidates):
+            raise ValueError("Each registration requires an agent_id and quote")
+        if any(exact(str(item["quote"])) <= 0 for item in self.candidates):
+            raise ValueError("Positive posted quotes required")
+        self.roster = tuple(item["agent_id"] for item in self.candidates)
+        self.bounds = IdentitySetBounds(self.roster, F, eta)
+        self.F = F
+        self.tasks = tuple(task_ids)
+        self.N = len(self.tasks)
+        if not self.N or len(set(self.tasks)) != self.N or any(
+                not isinstance(t, str) or not t for t in self.tasks):
+            raise ValueError("Distinct nonempty task IDs required")
+        if any(not isinstance(s, str) or not s for s in (task_category, rubric)):
+            raise ValueError("Fixed category and rubric required")
+        self.task_category, self.rubric = task_category, rubric
+        self.rho, self.delta, self.epsilon = exact(str(rho)), exact(str(delta)), exact(epsilon)
+        if not (0 < self.rho <= 1 and 0 < self.delta < 1 and 0 < self.epsilon < Fraction(1, 2)):
+            raise ValueError("Invalid frequency, risk or grade tolerance")
+        self.looks = tuple(looks)
+        if (not self.looks or tuple(sorted(set(self.looks))) != self.looks
+                or any(type(n) is not int or not 1 <= n <= self.N for n in self.looks)):
+            raise ValueError("Increasing registered looks within the task pool required")
+        self.alpha = self.delta / (2 * len(self.roster) * len(CUTOFFS) * len(self.looks))
+        self._orders = {}
+        for i, agent in enumerate(self.roster):
+            order = list(self.tasks)
+            Random(seed + 1000003 * i).shuffle(order)
+            self._orders[agent] = order
+        self.round = 0
+        self.summaries = {a: {level: dict(lower=0, upper=1, status="unresolved", at_look=None)
+                              for level in CUTOFFS} for a in self.roster}
 
     @property
     def model_inconsistent(self):
-        """Each comparator uses only its own model-compatibility information."""
-        if self.aggregation in ('joint_counts','joint_hulls'):
-            return self.bounds.model_inconsistent
-        if self.aggregation == 'median_interval': return False
-        return any(self.bounds.taskwise_count_bounds(a,5) is None for a in self.roster)
+        return self.bounds.model_inconsistent
 
-    @property
-    def method_inconsistent(self): return self.model_inconsistent
+    def next_round(self):
+        if self.stopped:
+            return None
+        return {a: self._orders[a][self.round] for a in self.roster}
 
     @property
     def stopped(self):
@@ -257,8 +210,6 @@ class BoundedScoreMarket(MultigradeMarket):
             rows.append(ScoreRow(a,o['task_id'],o['artifact_id'],o['reports'],True))
         self.bounds.add_rows(rows)
         self.round+=1
-        self._hull_cache.clear()
-        for r in rows: self.point_scores[r.producer].append(numeric_points(r,self.F)['median'])
         if self.model_inconsistent:
             self.summaries={a:{l:{'lower':Fraction(0),'upper':Fraction(1),'status':'model_inconsistent','at_look':None} for l in CUTOFFS} for a in self.roster}
             return
@@ -272,19 +223,7 @@ class BoundedScoreMarket(MultigradeMarket):
                 self.summaries[a][l]={'lower':lo,'upper':hi,'status':'certified' if lo>=self.rho else 'excluded' if hi<self.rho else 'unresolved','certain':low,'possible':high,'n':self.round,'at_look':self.round}
 
     def sample_count_bounds(self, a, c):
-        if self.aggregation == 'joint_counts': return self.bounds.count_bounds(a,c)
-        if self.aggregation == 'taskwise': return self.bounds.taskwise_count_bounds(a,c)
-        indices=[i for i,r in enumerate(self.bounds.rows) if r.producer==a]
-        if self.aggregation == 'joint_hulls':
-            if a not in self._hull_cache:
-                self._hull_cache[a]=[(min(v[i][0] for v in self.bounds.intervals.values()),max(v[i][1] for v in self.bounds.intervals.values())) for i in indices]
-            intervals=self._hull_cache[a]
-        else:
-            for i in indices:
-                if i not in self._median_cache:
-                    self._median_cache[i]=median_interval(self.bounds.rows[i],self.roster,self.bounds.eta)
-            intervals=[self._median_cache[i] for i in indices]
-        return sum(lo>=c for lo,hi in intervals),sum(hi>=c for lo,hi in intervals)
+        return self.bounds.count_bounds(a, c)
 
     def certified_grade(self, a):
         """Highest admissible tolerant letter; not strict market qualification."""
@@ -301,12 +240,18 @@ class BoundedScoreMarket(MultigradeMarket):
         return [{**c,'tolerance_qualified_levels':[l for l,s in self.summaries[c['agent_id']].items() if s.get('at_look') is not None and s['lower']>=self.rho-self.epsilon], 'proportion_floor':self.rho-self.epsilon} for c in self.candidates if any(s.get('at_look') is not None and s['lower']>=self.rho-self.epsilon for s in self.summaries[c['agent_id']].values())]
 
     def publications(self):
-        result={}
+        result = {}
         for a in self.roster:
-            values=self.point_scores[a]
-            point=next((l for l,c in CUTOFFS.items() if values and Fraction(sum(v is not None and v>=c for v in values),len(values))>=self.rho),'D')
-            grade=self.certified_grade(a) if not self.model_inconsistent else None
-            result[a]={'point_grade':point,'certified_grade':grade,'status':'model_inconsistent' if self.model_inconsistent else 'certified' if grade else 'budget_ambiguity' if self.round>=self.looks[-1] else 'pending','point_valid_tasks':sum(v is not None for v in values),'certificate_contract':'epsilon_tolerant_cumulative_grade','rho':self.rho,'epsilon':self.epsilon,'cumulative_bounds':self.summaries[a]}
+            grade = self.certified_grade(a)
+            if self.model_inconsistent:
+                status = "model_inconsistent"
+            elif grade:
+                status = "certified"
+            else:
+                status = "budget_ambiguity" if self.round >= self.looks[-1] else "pending"
+            result[a] = dict(certified_grade=grade, status=status, rho=self.rho,
+                             epsilon=self.epsilon, cumulative_bounds=deepcopy(self.summaries[a]),
+                             certificate_contract="epsilon_tolerant_cumulative_grade")
         return result
 
     @property

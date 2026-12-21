@@ -1,31 +1,44 @@
+"""Demand-specific certification with a per-producer budget of exceptional tasks.
+
+Each producer's task order must be a uniform permutation of its frozen pool.
+Stopping affects production only, never reviewer membership. The buyer selects
+from all qualified quotes. No ranking or payment is performed here.
+"""
 from fractions import Fraction
 from random import Random
 from math import comb
 
 from .exact_width import ExactWidthBounds, ExactWidthRefusal
 
+from .robust_solver import AutoBounds, RobustBounds, ReducedBounds
 from .protocol import CUTOFFS, IdentitySetBounds, exact
-from ..multigrade.ordinal import exact_count_interval
+from .intervals import exact_count_interval
 
 
 class DemandMarket:
     def __init__(self, quotes, task_ids, *, level, rho, F, eta, looks, seed,
-                 B=0, delta='0.05', adaptive=True, method='joint', backend='auto',
-                 max_hypotheses=5000, max_states=2_000_000, shared_until=0):
+                 B=0, delta='0.05', adaptive=True, backend='auto',
+                 max_hypotheses=5000, max_states=2_000_000, shared_until=0, solver_seconds=15):
         self.quotes = {a: exact(v) for a, v in quotes.items()}
         self.roster = tuple(self.quotes)
-        if backend not in ('auto','enumerate','width') or type(max_hypotheses) is not int or max_hypotheses < 1:
+        if backend not in ('auto','enumerate','width','milp','capacity') or type(max_hypotheses) is not int or max_hypotheses < 1:
             raise ValueError('Invalid backend or enumeration limit')
         if type(F) is not int or F < 0 or len(self.roster) < 2*F+2:
             raise ValueError('Invalid fault budget')
         large = comb(len(self.roster), F)>max_hypotheses
-        self.width = backend=='width' or (large and backend=='auto')
-        if self.width and (B or method!='joint'):
-            raise ValueError('Width backend only supports joint with B=0')
+        self.width = backend in ('width','milp','capacity') or (large and backend=='auto')
         if large and not self.width:
             raise ValueError('Enumeration exceeds configured hypothesis limit')
-        self.model = (ExactWidthBounds(self.roster,F,eta,max_states=max_states) if self.width
-                      else IdentitySetBounds(self.roster,F,eta))
+        if backend=='width':
+            if B:
+                raise ValueError('Width backend requires B=0')
+            self.model = ExactWidthBounds(self.roster,F,eta,max_states=max_states)
+        elif self.width:
+            cls = {'milp':RobustBounds,'capacity':ReducedBounds,'auto':AutoBounds}[backend]
+            options = {'conservative':True} if backend=='capacity' else {}
+            self.model = cls(self.roster,F,eta,B,seconds=solver_seconds,max_states=max_states,**options)
+        else:
+            self.model = IdentitySetBounds(self.roster,F,eta)
         self.refused = False
         self.order = list(task_ids)
         self.N = len(self.order)
@@ -38,8 +51,6 @@ class DemandMarket:
             raise ValueError('Require strictly increasing registered looks')
         if type(B) is not int or not 0 <= B <= self.N or type(adaptive) is not bool:
             raise ValueError('Invalid task budget or stopping policy')
-        if method not in ('joint', 'hull') or (B and method == 'hull'):
-            raise ValueError('The row hull comparator requires B=0')
         if type(shared_until) is not int or (shared_until != 0 and shared_until not in self.looks):
             raise ValueError('Shared prefix must end at a registered look')
         self.shared_until = shared_until
@@ -48,12 +59,14 @@ class DemandMarket:
                 or any(p <= 0 for p in self.quotes.values())):
             raise ValueError('Invalid demand, confidence or quote')
         Random(seed).shuffle(self.order)
-        self.level, self.B, self.adaptive, self.method = level, B, adaptive, method
-        self.alpha = delta / (6 * len(self.roster) * len(self.looks))
+        self.level, self.B, self.adaptive = level, B, adaptive
+        # Allocate both tails across the roster, grade thresholds and looks.
+        self.alpha = delta / (2 * len(CUTOFFS) * len(self.roster) * len(self.looks))
         self.round = self.executions = 0
         self.decisions = {}
         self.last = {}
         self.artifacts = set()
+        # Per H and producer: conflicts, bitsets of forced hits and forced misses.
         self.states = None if self.width else {
             h: {a: [0, 0, 0] for a in self.roster} for h in self.model.candidates}
 
@@ -75,12 +88,6 @@ class DemandMarket:
         if self.width:
             return self.model.count_bounds(a, CUTOFFS[self.level])
         states = [s[a] for s in self.states.values()]
-        if self.method == 'hull':
-            hit = miss = (1 << self.round) - 1
-            for _, h, m in states:
-                hit &= h
-                miss &= m
-            return hit.bit_count(), self.round - miss.bit_count()
         def forced(side):
             return max(0, min(s[side].bit_count() - (self.B-s[0]) for s in states))
         return forced(1), self.round - forced(2)
@@ -103,7 +110,7 @@ class DemandMarket:
             if self.width:
                 self.model.add_rows(rows)
             else:
-                self._accumulate(rows,bit,c)
+                self._accumulate(rows, bit, c)
             self._publish()
         except ExactWidthRefusal:
             self.refused = True
@@ -159,6 +166,11 @@ class DemandMarket:
 
 
 def demand_profiles(quotes, task_ids, *, profiles, delta='0.05', **common):
+    """Predeclare a family of (F, eta, B) contracts with equal error allocation.
+
+    Each returned market schedules its own evidence; only compare certificates
+    under contracts whose assumptions hold. Do not sum their costs as a shared run.
+    """
     if not profiles or not 0 < exact(delta) < 1:
         raise ValueError('Require a nonempty family and total delta in (0,1)')
     tasks = tuple(task_ids)
